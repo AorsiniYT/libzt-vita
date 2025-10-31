@@ -13,7 +13,7 @@
 
 #include "ZeroTierSockets.h"
 
-#ifndef ZTS_DISABLE_CENTRAL_API
+#if !ZTS_DISABLE_CENTRAL_API
 
 #include "Debug.hpp"
 #include "Mutex.hpp"
@@ -85,6 +85,7 @@ void zts_central_clear_resp_buf()
 
 int zts_central_init(const char* url_str, const char* token_str, char* resp_buf, uint32_t resp_buf_len)
 {
+    printf("DEBUG: zts_central_init called\n");
     _access_modes = ZTS_CENTRAL_READ;   // Default read-only
     _bIsVerbose = 0;                    // Default disable libcurl verbose output
     Mutex::Lock _l(_responseBuffer_m);

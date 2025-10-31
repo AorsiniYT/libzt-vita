@@ -9,8 +9,8 @@
 
 #define ZTS_ENABLE_PYTHON 1
 
-%module(directors="1") libzt
-%module libzt
+%module(directors="1") _libzt
+%module _libzt
 %{
 #include "ZeroTierSockets.h"
 #include "PythonSockets.h"

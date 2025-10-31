@@ -251,9 +251,7 @@ if(ZTS_ENABLE_STATS)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DZTS_ENABLE_STATS=1")
 endif()
 
-if(ZTS_DISABLE_CENTRAL_API)
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DZTS_DISABLE_CENTRAL_API=1")
-endif()
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DZTS_DISABLE_CENTRAL_API=${ZTS_DISABLE_CENTRAL_API}")
 
 # ------------------------------------------------------------------------------
 # |                    HACKS TO GET THIS TO WORK ON WINDOWS                    |

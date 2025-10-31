@@ -1026,9 +1026,11 @@ typedef struct {
 // Central API                                                                //
 //----------------------------------------------------------------------------//
 
-#define ZTS_DISABLE_CENTRAL_API 1
-
 #ifndef ZTS_DISABLE_CENTRAL_API
+#define ZTS_DISABLE_CENTRAL_API 1
+#endif
+
+#if !ZTS_DISABLE_CENTRAL_API
 
 #define ZTS_CENTRAL_DEFAULT_URL         "https://my.zerotier.com"
 #define ZTS_CENTRAL_MAX_URL_LEN         128

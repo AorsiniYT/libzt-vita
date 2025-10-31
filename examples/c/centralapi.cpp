@@ -1,3 +1,4 @@
+#define ZTS_DISABLE_CENTRAL_API 0
 #include "ZeroTierSockets.h"
 
 #include <iomanip>
@@ -8,7 +9,7 @@
 #include <string>
 
 // For optional JSON parsing
-#include "../ext/ZeroTierOne/ext/json/json.hpp"
+#include "../../../third_party/nlohmann/json.hpp"
 
 void process_response(char* response, int http_resp_code)
 {
