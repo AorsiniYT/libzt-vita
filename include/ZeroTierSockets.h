@@ -358,6 +358,7 @@ typedef enum {
 
 #if ! ZTS_NO_STDINT_H
 #include <stdint.h>
+#include <stddef.h>
 #endif
 
 #if defined(_MSC_VER)
@@ -368,6 +369,9 @@ typedef enum {
 typedef int ssize_t;
 #endif
 #else
+#ifndef ssize_t
+typedef int ssize_t;
+#endif
 #include <unistd.h>
 #endif
 

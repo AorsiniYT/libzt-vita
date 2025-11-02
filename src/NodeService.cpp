@@ -592,12 +592,14 @@ void NodeService::syncManagedStuff(NetworkState& n)
                     in4->sin_family = ZTS_AF_INET;
                     sendEventToUser(ZTS_EVENT_ADDR_REMOVED_IP4, (void*)ad);
                 }
+#if LWIP_IPV6
                 if ((*ip).isV6()) {
                     struct sockaddr_in6* in6 = (struct sockaddr_in6*)&(ad->addr);
-                    memcpy(&(in6->sin6_addr.s6_addr), (*ip).rawIpData(), 16);
+                    memcpy(in6->sin6_addr.s6_addr, (*ip).rawIpData(), 16);
                     in6->sin6_family = ZTS_AF_INET6;
                     sendEventToUser(ZTS_EVENT_ADDR_REMOVED_IP6, (void*)ad);
                 }
+#endif
             }
         }
     }
@@ -615,12 +617,14 @@ void NodeService::syncManagedStuff(NetworkState& n)
                     in4->sin_family = ZTS_AF_INET;
                     sendEventToUser(ZTS_EVENT_ADDR_ADDED_IP4, (void*)ad);
                 }
+#if LWIP_IPV6
                 if ((*ip).isV6()) {
                     struct sockaddr_in6* in6 = (struct sockaddr_in6*)&(ad->addr);
-                    memcpy(&(in6->sin6_addr.s6_addr), (*ip).rawIpData(), 16);
+                    memcpy(in6->sin6_addr.s6_addr, (*ip).rawIpData(), 16);
                     in6->sin6_family = ZTS_AF_INET6;
                     sendEventToUser(ZTS_EVENT_ADDR_ADDED_IP6, (void*)ad);
                 }
+#endif
             }
         }
     }
@@ -1299,10 +1303,12 @@ int NodeService::getAddrAtIdx(uint64_t net_id, unsigned int idx, char* dst, unsi
         struct sockaddr_in* in4 = (struct sockaddr_in*)sa;
         inet_ntop(AF_INET, &(in4->sin_addr), dst, ZTS_INET6_ADDRSTRLEN);
     }
+#if LWIP_IPV6
     if (sa->sa_family == AF_INET6) {
         struct sockaddr_in6* in6 = (struct sockaddr_in6*)sa;
         inet_ntop(AF_INET6, &(in6->sin6_addr), dst, ZTS_INET6_ADDRSTRLEN);
     }
+#endif
     return ZTS_ERR_OK;
 }
 
@@ -1332,20 +1338,24 @@ int NodeService::getRouteAtIdx(
         struct sockaddr_in* in4 = (struct sockaddr_in*)sa;
         inet_ntop(AF_INET, &(in4->sin_addr), target, ZTS_INET6_ADDRSTRLEN);
     }
+#if LWIP_IPV6
     if (sa->sa_family == AF_INET6) {
         struct sockaddr_in6* in6 = (struct sockaddr_in6*)sa;
         inet_ntop(AF_INET6, &(in6->sin6_addr), target, ZTS_INET6_ADDRSTRLEN);
     }
+#endif
     // via
     struct sockaddr* sa_via = (struct sockaddr*)&(netState.config.routes[idx].via);
     if (sa_via->sa_family == AF_INET) {
         struct sockaddr_in* in4 = (struct sockaddr_in*)sa_via;
         inet_ntop(AF_INET, &(in4->sin_addr), via, ZTS_INET6_ADDRSTRLEN);
     }
+#if LWIP_IPV6
     if (sa_via->sa_family == AF_INET6) {
         struct sockaddr_in6* in6 = (struct sockaddr_in6*)sa_via;
         inet_ntop(AF_INET6, &(in6->sin6_addr), via, ZTS_INET6_ADDRSTRLEN);
     }
+#endif
     if (strlen(via) == 0) {
         strncpy(via, "0.0.0.0", 7);
         // TODO: Double check
@@ -2040,7 +2050,6 @@ unsigned int NodeService::_getRandomPort(unsigned int minPort, unsigned int maxP
 int NodeService::_trialBind(unsigned int port)
 {
     struct sockaddr_in in4;
-    struct sockaddr_in6 in6;
     PhySocket* tb;
 
     memset(&in4, 0, sizeof(in4));
@@ -2052,6 +2061,8 @@ int NodeService::_trialBind(unsigned int port)
         return true;
     }
 
+#if LWIP_IPV6
+    struct sockaddr_in6 in6;
     memset(&in6, 0, sizeof(in6));
     in6.sin6_family = AF_INET6;
     in6.sin6_port = Utils::hton((uint16_t)port);
@@ -2060,6 +2071,7 @@ int NodeService::_trialBind(unsigned int port)
         _phy.close(tb, false);
         return true;
     }
+#endif
     return false;
 }
 

@@ -59,6 +59,11 @@ endif()
 # Linux
 # if(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
 
+# PSVita
+if(VITASDK)
+    set(BUILD_PSVITA TRUE)
+endif()
+
 # ------------------------------------------------------------------------------
 # |                             SOURCE DIRECTORIES                             |
 # ------------------------------------------------------------------------------
@@ -77,6 +82,17 @@ endif()
 
 if(BUILD_WIN)
     set(LWIP_PORT_DIR ${PROJ_DIR}/ext/lwip-contrib/ports/win32)
+endif()
+
+if(BUILD_PSVITA)
+    set(LWIP_PORT_DIR ${PROJ_DIR}/ext/lwip-contrib/ports/vita/port)
+    set(ZT_FLAGS "${ZT_FLAGS} -D__PSVITA__=1")
+    set(ZT_FLAGS "${ZT_FLAGS} -DZT_USE_MINIUPNPC=1")
+    set(ZT_FLAGS "${ZT_FLAGS} -DFD_SETSIZE=1024")
+    set(ZT_FLAGS "${ZT_FLAGS} -DLWIP_IPV6=0")
+    set(BUILD_HOST_SELFTEST FALSE)
+    set(BUILD_HOST_EXAMPLES FALSE)
+    include_directories(${LWIP_PORT_DIR}/include)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -110,6 +126,17 @@ option(BUILD_STATIC_LIB         "Build static library"        TRUE)
 option(BUILD_SHARED_LIB         "Build shared libary"         TRUE)
 option(BUILD_HOST_SELFTEST      "Build host selftest binary"  TRUE)
 option(ZTS_DISABLE_CENTRAL_API  "Disable central API"         TRUE)
+
+# Force disable selftest for PSVita after option declaration
+if(BUILD_PSVITA)
+    set(BUILD_HOST_SELFTEST FALSE)
+    set(BUILD_STATIC_LIB TRUE)
+    set(BUILD_SHARED_LIB FALSE)
+    set(BUILD_HOST_EXAMPLES FALSE)
+    set(BUILD_PSVITA_PIC_CODE OFF)  # Deshabilitar PIC para PSVita (vita-elf-create no soporta R_ARM_BASE_PREL)
+else()
+    set(BUILD_PSVITA_PIC_CODE ON)
+endif()
 
 # C# language bindings (libzt.dll/dylib/so)
 if (ZTS_ENABLE_PINVOKE)
@@ -348,7 +375,9 @@ endif()
 # ------------------------------------------------------------------------------
 
 set(ZT_FLAGS "${ZT_FLAGS} -DZT_SDK=1")
-set(ZT_FLAGS "${ZT_FLAGS} -DZT_USE_MINIUPNPC=1")
+if(NOT BUILD_PSVITA)
+    set(ZT_FLAGS "${ZT_FLAGS} -DZT_USE_MINIUPNPC=1")
+endif()
 set(ZT_FLAGS "${ZT_FLAGS} -D_USING_LWIP_DEFINITIONS_=0")
 
 if (NOT BUILD_WIN)
@@ -546,8 +575,24 @@ file(
     ${LWIP_SRC_DIR}/api/*.c
     ${LWIP_PORT_DIR}/sys_arch.c
     ${LWIP_SRC_DIR}/core/*.c
-    ${LWIP_SRC_DIR}/core/ipv4/*.c
-    ${LWIP_SRC_DIR}/core/ipv6/*.c)
+    ${LWIP_SRC_DIR}/core/ipv4/*.c)
+
+# For PSVita, use C++ wrapper for stubs instead of separate .c files
+if(BUILD_PSVITA)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/vita_stubs.cpp)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/psvita_stubs.c)
+else()
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/strings.c)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/unistd.c)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/pthread.c)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/ifaddrs.c)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/errno.c)
+    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/miniupnpc.c)
+endif()
+
+if(NOT BUILD_PSVITA)
+    list(APPEND lwipSrcGlob ${LWIP_SRC_DIR}/core/ipv6/*.c)
+endif()
 list(REMOVE_ITEM lwipSrcGlob ${LWIP_SRC_DIR}/netif/slipif.c)
 
 # header globs for xcode frameworks
@@ -569,11 +614,8 @@ if(BUILD_STATIC_LIB)
         target_link_libraries(zto_obj ${iphlpapi_LIBRARY_PATH})
     endif()
 
-    # libnatpmp_obj
-    add_library(libnatpmp_obj OBJECT ${libnatpmpSrcGlob})
-    set_target_properties(libnatpmp_obj PROPERTIES COMPILE_FLAGS "-DNATPMP_EXPORTS")
-
     # miniupnpc_obj
+    if(NOT BUILD_PSVITA)
     add_library(miniupnpc_obj OBJECT ${libminiupnpcSrcGlob})
     target_compile_definitions(
         miniupnpc_obj
@@ -591,6 +633,7 @@ if(BUILD_STATIC_LIB)
     if(BUILD_DARWIN AND NOT BUILD_IOS_FRAMEWORK)
         target_compile_definitions(miniupnpc_obj PRIVATE MACOSX)
     endif()
+    endif()
 
     # lwip_obj
     add_library(lwip_obj OBJECT ${lwipSrcGlob})
@@ -603,43 +646,56 @@ endif()
 
 # PIC
 
-# zto_pic
-add_library(zto_pic ${ztcoreSrcGlob})
-set_target_properties(zto_pic PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}"
-    POSITION_INDEPENDENT_CODE ON)
+# zto_pic - OBJECT library for proper target_objects inclusion
+add_library(zto_pic OBJECT ${ztcoreSrcGlob})
+set_target_properties(zto_pic PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}")
 
-# libnatpmp_pic
-add_library(natpmp_pic ${libnatpmpSrcGlob})
-set_target_properties(natpmp_pic PROPERTIES COMPILE_FLAGS "-DNATPMP_EXPORTS"
-    POSITION_INDEPENDENT_CODE ON)
+# libnatpmp_pic - OBJECT library
+add_library(natpmp_pic OBJECT ${libnatpmpSrcGlob})
+set_target_properties(natpmp_pic PROPERTIES COMPILE_FLAGS "-DNATPMP_EXPORTS")
 
-# miniupnpc_pic
-add_library(miniupnpc_pic ${libminiupnpcSrcGlob})
-target_compile_definitions(
-    miniupnpc_pic
-    PRIVATE MACOSX
-                    ZT_USE_MINIUPNPC
-                    MINIUPNP_STATICLIB
-                    _DARWIN_C_SOURCE
-                    MINIUPNPC_SET_SOCKET_TIMEOUT
-                    MINIUPNPC_GET_SRC_ADDR
-                    _BSD_SOURCE
-                    _DEFAULT_SOURCE
-                    MINIUPNPC_VERSION_STRING=\"2.0\"
-                    UPNP_VERSION_STRING=\"UPnP/1.1\"
-                    ENABLE_STRNATPMPERR
-                    OS_STRING=\"Darwin/15.0.0\")
-set_target_properties(miniupnpc_pic PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# miniupnpc_pic - OBJECT library
+if(BUILD_PSVITA)
+    # PSVita needs special configuration for miniupnpc
+    add_library(miniupnpc_pic OBJECT ${libminiupnpcSrcGlob})
+    target_compile_definitions(
+        miniupnpc_pic
+        PRIVATE 
+            ZT_USE_MINIUPNPC
+            MINIUPNP_STATICLIB
+            _BSD_SOURCE
+            _DEFAULT_SOURCE
+            MINIUPNPC_VERSION_STRING=2.0
+            UPNP_VERSION_STRING=UPnP/1.1
+            ENABLE_STRNATPMPERR)
+    # Include PSVita-specific header for socket constants
+    target_include_directories(miniupnpc_pic PRIVATE ${LWIP_PORT_DIR}/include)
+else()
+    add_library(miniupnpc_pic OBJECT ${libminiupnpcSrcGlob})
+    target_compile_definitions(
+        miniupnpc_pic
+        PRIVATE 
+            MACOSX
+            ZT_USE_MINIUPNPC
+            MINIUPNP_STATICLIB
+            _DARWIN_C_SOURCE
+            MINIUPNPC_SET_SOCKET_TIMEOUT
+            MINIUPNPC_GET_SRC_ADDR
+            _BSD_SOURCE
+            _DEFAULT_SOURCE
+            MINIUPNPC_VERSION_STRING=2.0
+            UPNP_VERSION_STRING=UPnP/1.1
+            ENABLE_STRNATPMPERR
+            OS_STRING=Darwin/15.0.0)
+endif()
 
-# lwip_pic
-add_library(lwip_pic ${lwipSrcGlob})
-set_target_properties(lwip_pic PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# lwip_pic - OBJECT library
+add_library(lwip_pic OBJECT ${lwipSrcGlob})
 set_target_properties(lwip_pic PROPERTIES COMPILE_FLAGS "${LWIP_FLAGS}")
 
-# libzt_pic
-add_library(zt_pic ${libztSrcGlob})
-set_target_properties(zt_pic PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}"
-    POSITION_INDEPENDENT_CODE ON)
+# libzt_pic - OBJECT library
+add_library(zt_pic OBJECT ${libztSrcGlob})
+set_target_properties(zt_pic PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}")
 
 # ------------------------------------------------------------------------------
 # |                                STATIC LIB                                  |
@@ -656,22 +712,33 @@ if(BUILD_STATIC_LIB)
         ${STATIC_LIB_NAME} STATIC
         $<TARGET_OBJECTS:zt_pic> $<TARGET_OBJECTS:zto_pic>
         $<TARGET_OBJECTS:natpmp_pic> $<TARGET_OBJECTS:miniupnpc_pic>
-        $<TARGET_OBJECTS:lwip_pic> ${libztSrcGlob})
+        $<TARGET_OBJECTS:lwip_pic>
+        ${libztSrcGlob})
     set_target_properties(
         ${STATIC_LIB_NAME}
         PROPERTIES LINKER_LANGUAGE CXX
                 OUTPUT_NAME zt
-                POSITION_INDEPENDENT_CODE ON
+                POSITION_INDEPENDENT_CODE ${BUILD_PSVITA_PIC_CODE}
                 LIBRARY_OUTPUT_DIRECTORY ${INTERMEDIATE_LIBRARY_OUTPUT_PATH})
     set_target_properties(${STATIC_LIB_NAME} PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}")
-    target_link_libraries(${STATIC_LIB_NAME} ${CMAKE_THREAD_LIBS_INIT})
+    
+    # Ensure OBJECT libraries are linked as dependencies (for proper object resolution)
+    target_link_libraries(${STATIC_LIB_NAME} 
+        PRIVATE
+            zt_pic zto_pic natpmp_pic miniupnpc_pic lwip_pic
+            ${CMAKE_THREAD_LIBS_INIT})
 
     if(BUILD_WIN)
-        target_link_libraries(${STATIC_LIB_NAME} ${ws2_32_LIBRARY_PATH}
-            ${shlwapi_LIBRARY_PATH} ${iphlpapi_LIBRARY_PATH})
+        target_link_libraries(${STATIC_LIB_NAME} 
+            PRIVATE
+                ${ws2_32_LIBRARY_PATH}
+                ${shlwapi_LIBRARY_PATH} 
+                ${iphlpapi_LIBRARY_PATH})
     endif()
     if(NOT ZTS_DISABLE_CENTRAL_API)
-        target_link_libraries(${STATIC_LIB_NAME} ${CURL_LIBRARIES})
+        target_link_libraries(${STATIC_LIB_NAME} 
+            PRIVATE
+                ${CURL_LIBRARIES})
     endif()
 endif() # BUILD_STATIC_LIB
 
@@ -683,8 +750,12 @@ if(BUILD_SHARED_LIB)
     # libzt.so/dylib/dll
     add_library(${DYNAMIC_LIB_NAME} SHARED ${libztSrcGlob})
     target_link_libraries(${DYNAMIC_LIB_NAME} ${PYTHON_LIBRARIES})
-    target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic lwip_pic zto_pic natpmp_pic
-                                                miniupnpc_pic)
+    if(BUILD_PSVITA)
+        target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic lwip_pic zto_pic natpmp_pic)
+    else()
+        target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic lwip_pic zto_pic natpmp_pic
+                                                    miniupnpc_pic)
+    endif()
     set_target_properties(${DYNAMIC_LIB_NAME}
         PROPERTIES COMPILE_FLAGS
             "${ZT_FLAGS}")
@@ -700,8 +771,10 @@ if(BUILD_SHARED_LIB)
         zt_pic
         lwip_pic
         zto_pic
-        natpmp_pic
-        miniupnpc_pic)
+        natpmp_pic)
+    if(NOT BUILD_PSVITA)
+        target_link_libraries(${DYNAMIC_LIB_NAME} miniupnpc_pic)
+    endif()
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
     if(BUILD_ANDROID)
@@ -780,8 +853,10 @@ if (ALLOW_INSTALL_TARGET)
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib
         PUBLIC_HEADER DESTINATION include)
-    install(
-        TARGETS ${DYNAMIC_LIB_NAME}
-        LIBRARY DESTINATION lib
-        ARCHIVE DESTINATION lib)
+    if(BUILD_SHARED_LIB)
+        install(
+            TARGETS ${DYNAMIC_LIB_NAME}
+            LIBRARY DESTINATION lib
+            ARCHIVE DESTINATION lib)
+    endif()
 endif()

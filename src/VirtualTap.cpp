@@ -23,7 +23,9 @@
 #include "Mutex.hpp"
 #include "OSUtils.hpp"
 #include "lwip/etharp.h"
+#if LWIP_IPV6
 #include "lwip/ethip6.h"
+#endif
 #include "lwip/netif.h"
 #include "lwip/sys.h"
 #include "lwip/tcpip.h"
@@ -505,6 +507,7 @@ static err_t zts_netif_init4(struct netif* n)
     return ERR_OK;
 }
 
+#if LWIP_IPV6
 static err_t zts_netif_init6(struct netif* n)
 {
     if (! n || ! n->state) {
@@ -524,6 +527,7 @@ static err_t zts_netif_init6(struct netif* n)
                | NETIF_FLAG_LINK_UP | NETIF_FLAG_UP;
     return ERR_OK;
 }
+#endif
 
 void zts_lwip_init_interface(void* tapref, const InetAddress& ip)
 {
@@ -562,6 +566,7 @@ void zts_lwip_init_interface(void* tapref, const InetAddress& ip)
             n->hwaddr[4],
             n->hwaddr[5]);
     }
+#if LWIP_IPV6
     if (ip.isV6()) {
         if (vtap->netif6) {
             n = (struct netif*)vtap->netif6;
@@ -611,6 +616,7 @@ void zts_lwip_init_interface(void* tapref, const InetAddress& ip)
             n->hwaddr[4],
             n->hwaddr[5]);
     }
+#endif
 }
 
 void zts_lwip_remove_address_from_netif(void* tapref, const InetAddress& ip)

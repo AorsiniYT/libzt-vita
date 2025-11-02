@@ -24,11 +24,27 @@
 
 #include <string.h>
 
+#ifdef __PSVITA__
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/clib.h>
+#define SceUID int
+#endif
+
 using namespace ZeroTier;
 
 #ifdef __WINDOWS__
 #include <windows.h>
 WSADATA wsaData;
+#endif
+
+// Flag para sincronizar la inicialización en PSVita
+static volatile int _zts_init_complete = 0;
+
+// Sincronización adicional para PSVita: evitar race condition entre threads
+#ifdef __PSVITA__
+static volatile int _node_service_ready = 0;
+// Mutex para serializar el acceso durante inicialización del Node
+static Mutex _node_init_m;
 #endif
 
 #ifdef ZTS_ENABLE_PYTHON
@@ -210,6 +226,7 @@ int zts_init_allow_id_cache(unsigned int allowed)
     return zts_service->allowIdentityCaching(allowed);
 }
 
+#if LWIP_IPV6
 int zts_addr_compute_6plane(const uint64_t net_id, const uint64_t node_id, struct zts_sockaddr_storage* addr)
 {
     if (! addr || ! net_id || ! node_id) {
@@ -261,6 +278,7 @@ int zts_addr_compute_6plane_str(uint64_t net_id, uint64_t node_id, char* dst, un
     zts_inet_ntop(ZTS_AF_INET6, &(in6->sin6_addr), dst, ZTS_IP_MAX_STR_LEN);
     return ZTS_ERR_OK;
 }
+#endif
 
 uint64_t zts_net_compute_adhoc_id(unsigned short start_port, unsigned short end_port)
 {
@@ -321,7 +339,26 @@ void* cbRun(void* arg)
 #if defined(__APPLE__)
     // pthread_setname_np(ZTS_EVENT_CALLBACK_THREAD_NAME);
 #endif
+
+#ifdef __PSVITA__
+    sceClibPrintf("[CBRUN] Thread iniciado\n");
+    
+    // En PSVita: esperar a que el Node esté inicializado
+    // Pero NO bloquear indefinidamente con mutex - solo esperar el flag
+    extern void zts_util_delay(unsigned int ms);
+    int timeout = 0;
+    sceClibPrintf("[CBRUN] Esperando _node_service_ready...\n");
+    while (!_node_service_ready && timeout < 600) {  // 6 segundos máximo
+        zts_util_delay(10);
+        timeout++;
+    }
+    sceClibPrintf("[CBRUN] Timeout=%d, _node_service_ready=%d\n", timeout, _node_service_ready);
+    // Proceder incluso si pasa timeout
+#endif
+
+    sceClibPrintf("[CBRUN] Llamando zts_events->run()\n");
     zts_events->run();
+    sceClibPrintf("[CBRUN] zts_events->run() retorno\n");
     //#if ZTS_ENABLE_JAVA
     //    _java_detach_from_thread();
     // pthread_exit(0);
@@ -536,6 +573,64 @@ void* _runNodeService(void* arg)
 #if defined(__APPLE__)
     // pthread_setname_np(ZTS_SERVICE_THREAD_NAME);
 #endif
+#ifdef __PSVITA__
+    sceClibPrintf("[_RUNNODESERVICE] Thread iniciado\n");
+    
+    // PSVita: esperar a que zts_service sea válido antes de ejecutar
+    int timeout = 0;
+    sceClibPrintf("[_RUNNODESERVICE] Esperando zts_service...\n");
+    while (!zts_service && timeout < 300) {
+        extern void zts_util_delay(unsigned int ms);
+        zts_util_delay(10);
+        timeout++;
+    }
+    sceClibPrintf("[_RUNNODESERVICE] zts_service check - service=%p, timeout=%d\n", zts_service, timeout);
+    if (!zts_service) {
+        // Timeout esperando a que NodeService sea creado
+        sceClibPrintf("[_RUNNODESERVICE] ERROR: zts_service is NULL\n");
+        return NULL;
+    }
+    
+    sceClibPrintf("[_RUNNODESERVICE] Llamando zts_service->run()...\n");
+    extern void zts_util_delay(unsigned int ms);
+    
+    // En PSVita: ejecutar run() que crea y maneja el Node
+    try {
+        zts_service->run();
+        sceClibPrintf("[_RUNNODESERVICE] zts_service->run() retorno\n");
+    }
+    catch (const std::exception& e) {
+        sceClibPrintf("[_RUNNODESERVICE] Exception: %s\n", e.what());
+        // Log exception if needed
+    }
+    catch (...) {
+        sceClibPrintf("[_RUNNODESERVICE] Unknown exception\n");
+        // Capturar cualquier otra excepción
+    }
+    
+    // Marcar que el servicio de Node está listo (después de crear el Node)
+    // Esto desbloquea el thread de callbacks para procesar eventos
+    _node_service_ready = 1;
+    sceClibPrintf("[_RUNNODESERVICE] _node_service_ready = 1\n");
+    
+    // Begin shutdown
+    sceClibPrintf("[_RUNNODESERVICE] Shutdown iniciado\n");
+    service_m.lock();
+    zts_events->clrState(ZTS_STATE_NODE_RUNNING);
+    if (zts_service) {
+        delete zts_service;
+        zts_service = (NodeService*)0;
+    }
+    service_m.unlock();
+    events_m.lock();
+    zts_util_delay(ZTS_CALLBACK_PROCESSING_INTERVAL * 2);
+    if (zts_events) {
+        zts_events->disable();
+    }
+    events_m.unlock();
+    sceClibPrintf("[_RUNNODESERVICE] Shutdown completado\n");
+    return NULL;
+#endif
     try {
         zts_service->run();
         // Begin shutdown
@@ -559,20 +654,75 @@ void* _runNodeService(void* arg)
     return NULL;
 }
 
+/**
+ * PSVita thread wrapper - reemplaza pthread_create con sceKernelCreateThread
+ */
+#ifdef __PSVITA__
+static inline int zt_thread_create(void *(*start_routine)(void *), void *arg, const char *name)
+{
+    extern int sceKernelCreateThread(const char *, void *(*)(SceUInt32), int, SceUInt32, int, int, void *);
+    // Usar prioridad 0x40 que es válida en PSVita (normal priority)
+    // Stack 0x80000 (512KB) para asegurar espacio para Node initialization
+    SceUID tid = sceKernelCreateThread(
+        name ? name : "zt_thread",
+        (void *(*)(SceUInt32))start_routine,
+        0x40,        // priority (40 = normal, válida en PSVita)
+        0x80000,     // stack size (512KB - necesario para libzt Node initialization)
+        0,
+        0,
+        NULL
+    );
+    if (tid >= 0) {
+        sceKernelStartThread(tid, 0, NULL);
+        return 0;
+    }
+    return -1;
+}
+#else
+static inline int zt_thread_create(void *(*start_routine)(void *), void *arg, const char *name)
+{
+    pthread_t tid;
+    return pthread_create(&tid, NULL, start_routine, arg);
+}
+#endif
+
 int zts_node_start()
 {
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] Iniciando node\n");
+#endif
+    
     ACQUIRE_SERVICE_OFFLINE();
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] Service acquired\n");
+#endif
+    
     // Start TCP/IP stack
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] Inicializando lwIP driver\n");
+#endif
     zts_lwip_driver_init();
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] lwIP driver inicializado\n");
+#endif
+    
+    // Marcar que la inicialización está completa ANTES de crear threads
+    _zts_init_complete = 1;
+    
     // Start callback thread
     int res = ZTS_ERR_OK;
     if (zts_events->hasCallback()) {
+#ifdef __PSVITA__
+        sceClibPrintf("[ZTS_NODE_START] Creando callback thread\n");
+#endif
 #if defined(__WINDOWS__)
         HANDLE callbackThread = CreateThread(NULL, 0, cbRun, NULL, 0, NULL);
         // TODO: Check success
 #else
-        pthread_t cbThread;
-        if ((res = pthread_create(&cbThread, NULL, cbRun, NULL)) != 0) {}
+        res = zt_thread_create(cbRun, NULL, NULL);
+#endif
+#ifdef __PSVITA__
+        sceClibPrintf("[ZTS_NODE_START] Callback thread creado: res=%d\n", res);
 #endif
 #if defined(__linux__)
         // pthread_setname_np(cbThread, ZTS_EVENT_CALLBACK_THREAD_NAME);
@@ -583,13 +733,19 @@ int zts_node_start()
         }
         zts_events->setState(ZTS_STATE_CALLBACKS_RUNNING);
     }
+    
     // Start ZeroTier service
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] Creando service thread (_runNodeService)\n");
+#endif
 #if defined(__WINDOWS__)
     HANDLE serviceThread = CreateThread(NULL, 0, _runNodeService, (void*)NULL, 0, NULL);
     // TODO: Check success
 #else
-    pthread_t service_thread;
-    if ((res = pthread_create(&service_thread, NULL, _runNodeService, (void*)NULL)) != 0) {}
+    res = zt_thread_create(_runNodeService, NULL, NULL);
+#endif
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] Service thread creado: res=%d\n", res);
 #endif
 #if defined(__linux__)
     // pthread_setname_np(service_thread, ZTS_SERVICE_THREAD_NAME);
@@ -598,6 +754,16 @@ int zts_node_start()
         zts_events->clrState(ZTS_STATE_NODE_RUNNING);
     }
     zts_events->setState(ZTS_STATE_NODE_RUNNING);
+#ifdef __PSVITA__
+    sceClibPrintf("[ZTS_NODE_START] zts_node_start() completado\n");
+#endif
+    
+    // En PSVita, establecer flag para que cbRun pueda proceder
+#ifdef __PSVITA__
+    _node_service_ready = 1;
+    sceClibPrintf("[ZTS_NODE_START] _node_service_ready = 1\n");
+#endif
+    
     return ZTS_ERR_OK;
 }
 
@@ -695,12 +861,14 @@ int zts_stats_get_all(zts_stats_counter_t* dst)
                    + lws.ip.err + lws.ip_frag.chkerr + lws.ip_frag.lenerr + lws.ip_frag.memerr + lws.ip_frag.rterr
                    + lws.ip_frag.proterr + lws.ip_frag.opterr + lws.ip_frag.err;
     // ip6
+#if LWIP_IPV6
     dst->ip6_tx = lws.ip6.xmit;
     dst->ip6_rx = lws.ip6.recv;
     dst->ip6_drop = lws.ip6.drop;
     dst->ip6_err = lws.ip6.chkerr + lws.ip6.lenerr + lws.ip6.memerr + lws.ip6.rterr + lws.ip6.proterr + lws.ip6.opterr
                    + lws.ip6.err + lws.ip6_frag.chkerr + lws.ip6_frag.lenerr + lws.ip6_frag.memerr + lws.ip6_frag.rterr
                    + lws.ip6_frag.proterr + lws.ip6_frag.opterr + lws.ip6_frag.err;
+#endif
 
     // icmp4
     dst->icmp4_tx = lws.icmp.xmit;
@@ -709,11 +877,13 @@ int zts_stats_get_all(zts_stats_counter_t* dst)
     dst->icmp4_err = lws.icmp.chkerr + lws.icmp.lenerr + lws.icmp.memerr + lws.icmp.rterr + lws.icmp.proterr
                      + lws.icmp.opterr + lws.icmp.err;
     // icmp6
+#if LWIP_IPV6
     dst->icmp6_tx = lws.icmp6.xmit;
     dst->icmp6_rx = lws.icmp6.recv;
     dst->icmp6_drop = lws.icmp6.drop;
     dst->icmp6_err = lws.icmp6.chkerr + lws.icmp6.lenerr + lws.icmp6.memerr + lws.icmp6.rterr + lws.icmp6.proterr
                      + lws.icmp6.opterr + lws.icmp6.err;
+#endif
     // udp
     dst->udp_tx = lws.udp.xmit;
     dst->udp_rx = lws.udp.recv;
@@ -727,11 +897,13 @@ int zts_stats_get_all(zts_stats_counter_t* dst)
     dst->tcp_err = lws.tcp.chkerr + lws.tcp.lenerr + lws.tcp.memerr + lws.tcp.rterr + lws.tcp.proterr + lws.tcp.opterr
                    + lws.tcp.err;
     // nd6
+#if LWIP_IPV6
     dst->nd6_tx = lws.nd6.xmit;
     dst->nd6_rx = lws.nd6.recv;
     dst->nd6_drop = lws.nd6.drop;
     dst->nd6_err = lws.nd6.chkerr + lws.nd6.lenerr + lws.nd6.memerr + lws.nd6.rterr + lws.nd6.proterr + lws.nd6.opterr
                    + lws.nd6.err;
+#endif
 
     // TODO: Add mem and sys stats
 

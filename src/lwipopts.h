@@ -523,7 +523,7 @@ happening sooner than they should.
  * (requires the LWIP_RAW option)
  */
 #if !defined MEMP_NUM_RAW_PCB || defined __DOXYGEN__
-#define MEMP_NUM_RAW_PCB                1024
+#define MEMP_NUM_RAW_PCB                256
 #endif
 
 /**
@@ -532,7 +532,7 @@ happening sooner than they should.
  * (requires the LWIP_UDP option)
  */
 #if !defined MEMP_NUM_UDP_PCB || defined __DOXYGEN__
-#define MEMP_NUM_UDP_PCB                1024
+#define MEMP_NUM_UDP_PCB                256
 #endif
 
 /**
@@ -540,7 +540,7 @@ happening sooner than they should.
  * (requires the LWIP_TCP option)
  */
 #if !defined MEMP_NUM_TCP_PCB || defined __DOXYGEN__
-#define MEMP_NUM_TCP_PCB                1024
+#define MEMP_NUM_TCP_PCB                256
 #endif
 
 /**
