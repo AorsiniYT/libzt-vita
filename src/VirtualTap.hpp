@@ -199,6 +199,8 @@ class VirtualTap {
     }
 };
 
+#if !defined(__PSVITA__)
+
 /**
  * @brief Return whether a given netif's NETIF_FLAG_UP flag is set
  *
@@ -305,6 +307,8 @@ void zts_lwip_eth_rx(
     unsigned int etherType,
     const void* data,
     unsigned int len);
+
+#endif   // !defined(__PSVITA__)
 
 }   // namespace ZeroTier
 

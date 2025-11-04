@@ -22,6 +22,8 @@
 #include "MulticastGroup.hpp"
 #include "Mutex.hpp"
 #include "OSUtils.hpp"
+
+#ifndef __PSVITA__
 #include "lwip/etharp.h"
 #if LWIP_IPV6
 #include "lwip/ethip6.h"
@@ -33,6 +35,9 @@
 
 #ifdef LWIP_STATS
 #include "lwip/stats.h"
+#endif
+#else
+#include <socket_psvita.h>
 #endif
 
 #include "Events.hpp"
@@ -98,9 +103,13 @@ VirtualTap::~VirtualTap()
     ::write(_shutdownSignalPipe[1], "\0", 1);
 #endif
     _phy.whack();
+#if !defined(__PSVITA__)
     zts_lwip_remove_netif(netif4);
+#endif
     netif4 = NULL;
+#if !defined(__PSVITA__)
     zts_lwip_remove_netif(netif6);
+#endif
     netif6 = NULL;
     Thread::join(_thread);
 #ifndef __WINDOWS__
@@ -180,7 +189,9 @@ bool VirtualTap::addIp(const InetAddress& ip)
         return false;
     }
     if (std::find(_ips.begin(), _ips.end(), ip) == _ips.end()) {
+#if !defined(__PSVITA__)
         zts_lwip_init_interface((void*)this, ip);
+#endif
         _ips.push_back(ip);
         std::sort(_ips.begin(), _ips.end());
     }
@@ -192,7 +203,9 @@ bool VirtualTap::removeIp(const InetAddress& ip)
     Mutex::Lock _l(_ips_m);
     if (std::find(_ips.begin(), _ips.end(), ip) != _ips.end()) {
         std::vector<InetAddress>::iterator i(std::find(_ips.begin(), _ips.end(), ip));
+#if !defined(__PSVITA__)
         zts_lwip_remove_address_from_netif((void*)this, ip);
+#endif
         _ips.erase(i);
     }
     return true;
@@ -207,7 +220,9 @@ std::vector<InetAddress> VirtualTap::ips() const
 void VirtualTap::put(const MAC& from, const MAC& to, unsigned int etherType, const void* data, unsigned int len)
 {
     if (len && _enabled) {
+#if !defined(__PSVITA__)
         zts_lwip_eth_rx(this, from, to, etherType, data, len);
+#endif
     }
 }
 
@@ -283,6 +298,8 @@ int netifCount = 0;
 // Lock to guard access to network stack state changes
 Mutex lwip_state_m;
 
+#if !defined(__PSVITA__)
+
 // Callback for when the TCPIP thread has been successfully started
 static void zts_tcpip_init_done(void* arg)
 {
@@ -349,6 +366,10 @@ void zts_lwip_driver_init()
 
 void zts_lwip_driver_shutdown()
 {
+#ifdef __PSVITA__
+    // PSVita: lwIP not used, shutdown is NO-OP
+    return;
+#endif
     if (_has_exited) {
         return;
     }
@@ -644,4 +665,7 @@ void zts_lwip_remove_address_from_netif(void* tapref, const InetAddress& ip)
     zts_lwip_remove_netif(n);
 }
 
+#endif   // !defined(__PSVITA__)
+
 }   // namespace ZeroTier
+

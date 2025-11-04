@@ -19,6 +19,10 @@
 #include "Mutex.hpp"
 #include "OSUtils.hpp"
 
+#ifdef __PSVITA__
+#include <socket_psvita.h>
+#endif
+
 #include <cstdint>
 #include <cstring>
 #include <curl/curl.h>

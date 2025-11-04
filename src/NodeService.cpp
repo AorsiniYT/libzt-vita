@@ -28,6 +28,11 @@
 #include "Utilities.hpp"
 #include "VirtualTap.hpp"
 
+#ifdef __PSVITA__
+#include <socket_psvita.h>
+#include <psp2/kernel/clib.h>
+#endif
+
 #if defined(__WINDOWS__)
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -73,7 +78,12 @@ static void SnodeStatePutFunction(
 {
     ZTS_UNUSED_ARG(node);
     ZTS_UNUSED_ARG(tptr);
-    reinterpret_cast<NodeService*>(uptr)->nodeStatePutFunction(type, id, data, len);
+    // Validar que len sea válido (>= 0). Si es negativo, es un error
+    if (len < 0) {
+        sceClibPrintf("[SnodeStatePutFunction] ERROR: negative len=%d\n", len);
+        return;
+    }
+    reinterpret_cast<NodeService*>(uptr)->nodeStatePutFunction(type, id, data, (unsigned int)len);
 }
 
 static int SnodeStateGetFunction(
@@ -212,10 +222,17 @@ NodeService::~NodeService()
 
 NodeService::ReasonForTermination NodeService::run()
 {
+#ifdef __PSVITA__
+    sceClibPrintf("[NodeService::run] === INICIADO ===\n");
+    sceClibPrintf("[NodeService::run] _homePath = %s\n", _homePath.c_str());
+#endif
     _run = true;
     try {
         // Create home path (if necessary)
         // By default, _homePath is empty and nothing is written to storage
+#ifdef __PSVITA__
+        sceClibPrintf("[NodeService::run] Verificando si _homePath.length() > 0: %zu\n", _homePath.length());
+#endif
         if (_homePath.length() > 0) {
             std::vector<std::string> hpsp(OSUtils::split(_homePath.c_str(), ZT_PATH_SEPARATOR_S, "", ""));
             std::string ptmp;
@@ -229,6 +246,9 @@ NodeService::ReasonForTermination NodeService::run()
                 ptmp.append(*pi);
                 if ((*pi != ".") && (*pi != "..")) {
                     if (OSUtils::mkdir(ptmp) == false) {
+#ifdef __PSVITA__
+                        sceClibPrintf("[NodeService::run] ERROR: No se pudo crear directorio: %s\n", ptmp.c_str());
+#endif
                         Mutex::Lock _l(_termReason_m);
                         _termReason = ONE_UNRECOVERABLE_ERROR;
                         _fatalErrorMessage = "home path could not be created";
@@ -237,6 +257,9 @@ NodeService::ReasonForTermination NodeService::run()
                 }
             }
         }
+#ifdef __PSVITA__
+        sceClibPrintf("[NodeService::run] Directorios creados, procediendo con callbacks\n");
+#endif
 
         // Set callbacks for ZT Node
         {
@@ -250,7 +273,19 @@ NodeService::ReasonForTermination NodeService::run()
             cb.eventCallback = SnodeEventCallback;
             cb.pathCheckFunction = SnodePathCheckFunction;
             cb.pathLookupFunction = SnodePathLookupFunction;
-            _node = new Node(this, (void*)0, &cb, OSUtils::now());
+#ifdef __PSVITA__
+            sceClibPrintf("[NodeService::run] Creando nuevo Node...\n");
+#endif
+            // Create node config with defaults (main branch requires config parameter)
+            struct ZT_Node_Config config;
+            memset(&config, 0, sizeof(config));
+            config.enableEncryptedHello = 0;
+            config.lowBandwidthMode = 0;
+            
+            _node = new Node(this, (void*)0, &config, &cb, OSUtils::now());
+#ifdef __PSVITA__
+            sceClibPrintf("[NodeService::run] Node creado exitosamente!\n");
+#endif
         }
 
         unsigned int minPort = (_randomPortRangeStart ? _randomPortRangeStart : 20000);
@@ -854,6 +889,33 @@ int NodeService::nodeVirtualNetworkConfigFunction(
     enum ZT_VirtualNetworkConfigOperation op,
     const ZT_VirtualNetworkConfig* nwc)
 {
+#ifdef __PSVITA__
+    // PSVita: Use custom socket proxy library instead of VirtualTap
+    Mutex::Lock _l(_nets_m);
+    NetworkState& n = _nets[net_id];
+    
+    switch (op) {
+        case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_UP:
+            // Initialize virtual network interface
+            socket_psvita_netif_init(net_id, (const uint8_t*)nwc->mac, nwc->mtu);
+            memcpy(&(n.config), nwc, sizeof(ZT_VirtualNetworkConfig));
+            *nuptr = (void*)&n;
+            sendEventToUser(ZTS_EVENT_NETWORK_READY_IP4, (void*)&n);
+            break;
+        case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_CONFIG_UPDATE:
+            memcpy(&(n.config), nwc, sizeof(ZT_VirtualNetworkConfig));
+            sendEventToUser(ZTS_EVENT_NETWORK_UPDATE, (void*)&n);
+            break;
+        case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DOWN:
+        case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DESTROY:
+            socket_psvita_netif_destroy(net_id);
+            sendEventToUser(ZTS_EVENT_NETWORK_DOWN, (void*)&n);
+            _nets.erase(net_id);
+            break;
+    }
+    return 0;
+#else
+    // Desktop/other platforms: Normal TAP/TUN operation
     Mutex::Lock _l(_nets_m);
     NetworkState& n = _nets[net_id];
 
@@ -913,6 +975,7 @@ int NodeService::nodeVirtualNetworkConfigFunction(
             break;
     }
     return 0;
+#endif
 }
 
 void NodeService::nodeEventCallback(enum ZT_Event event, const void* metaData)
@@ -1139,9 +1202,15 @@ void NodeService::generateSyntheticEvents()
 {
     // Force the ordering of callback messages, these messages are
     // only useful if the node and stack are both up and running
+#if defined(__PSVITA__)
+    if (! _node->online()) {
+        return;
+    }
+#else
     if (! _node->online() || ! zts_lwip_is_up()) {
         return;
     }
+#endif
     // Generate messages to be dequeued by the callback message thread
     Mutex::Lock _l(_nets_m);
     for (std::map<uint64_t, NetworkState>::iterator n(_nets.begin()); n != _nets.end(); ++n) {
@@ -1163,12 +1232,21 @@ void NodeService::generateSyntheticEvents()
                 sendEventToUser(ZTS_EVENT_NETWORK_REQ_CONFIG, (void*)&netState);
                 break;
             case ZT_NETWORK_STATUS_OK:
+#if defined(__PSVITA__)
+                if (tap->hasIpv4Addr()) {
+                    sendEventToUser(ZTS_EVENT_NETWORK_READY_IP4, (void*)&netState);
+                }
+                if (tap->hasIpv6Addr()) {
+                    sendEventToUser(ZTS_EVENT_NETWORK_READY_IP6, (void*)&netState);
+                }
+#else
                 if (tap->hasIpv4Addr() && zts_lwip_is_netif_up(tap->netif4)) {
                     sendEventToUser(ZTS_EVENT_NETWORK_READY_IP4, (void*)&netState);
                 }
                 if (tap->hasIpv6Addr() && zts_lwip_is_netif_up(tap->netif6)) {
                     sendEventToUser(ZTS_EVENT_NETWORK_READY_IP6, (void*)&netState);
                 }
+#endif
                 // In addition to the READY messages, send one OK message
                 sendEventToUser(ZTS_EVENT_NETWORK_OK, (void*)&netState);
                 break;
@@ -1546,12 +1624,23 @@ void NodeService::nodeStatePutFunction(
     char dirname[1024] = { 0 };
     dirname[0] = 0;
 
+    // Validar tamaños máximos para evitar buffer overflows
+    if (len > 65535) {
+        sceClibPrintf("[nodeStatePutFunction] ERROR: len too large: %u\n", len);
+        return;
+    }
+
     Mutex::Lock _ls(_store_m);
 
     switch (type) {
         case ZT_STATE_OBJECT_IDENTITY_PUBLIC:
             sendEventToUser(ZTS_EVENT_STORE_IDENTITY_PUBLIC, data, len);
-            memcpy(_publicIdStr, data, len);
+            if (len < sizeof(_publicIdStr)) {
+                memcpy(_publicIdStr, data, len);
+            } else {
+                sceClibPrintf("[nodeStatePutFunction] ERROR: identity.public too large: %u\n", len);
+                return;
+            }
             if (_homePath.length() > 0 && _allowIdentityCaching) {
                 OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "identity.public", _homePath.c_str());
             }
@@ -1561,7 +1650,12 @@ void NodeService::nodeStatePutFunction(
             break;
         case ZT_STATE_OBJECT_IDENTITY_SECRET:
             sendEventToUser(ZTS_EVENT_STORE_IDENTITY_SECRET, data, len);
-            memcpy(_secretIdStr, data, len);
+            if (len < sizeof(_secretIdStr)) {
+                memcpy(_secretIdStr, data, len);
+            } else {
+                sceClibPrintf("[nodeStatePutFunction] ERROR: identity.secret too large: %u\n", len);
+                return;
+            }
             if (_homePath.length() > 0 && _allowIdentityCaching) {
                 OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "identity.secret", _homePath.c_str());
                 secure = true;
@@ -1571,12 +1665,28 @@ void NodeService::nodeStatePutFunction(
             }
             break;
         case ZT_STATE_OBJECT_PLANET:
+            sceClibPrintf("[nodeStatePutFunction] PLANET DOWNLOAD EVENT - len=%u bytes\n", len);
+            sceClibPrintf("[nodeStatePutFunction] First 32 bytes: ");
+            for (unsigned int i = 0; i < (len > 32 ? 32 : len); ++i) {
+                sceClibPrintf("%02x ", ((unsigned char*)data)[i]);
+            }
+            sceClibPrintf("\n");
+            
             sendEventToUser(ZTS_EVENT_STORE_PLANET, data, len);
-            memcpy(_rootsData, data, len);
+            if (len < sizeof(_rootsData)) {
+                memcpy(_rootsData, data, len);
+                _rootsDataLen = len;
+                sceClibPrintf("[nodeStatePutFunction] Planet cached to _rootsData: %u bytes\n", len);
+            } else {
+                sceClibPrintf("[nodeStatePutFunction] ERROR: roots too large: %u (max: %zu)\n", len, sizeof(_rootsData));
+                return;
+            }
             if (_homePath.length() > 0 && _allowRootSetCaching) {
                 OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "roots", _homePath.c_str());
+                sceClibPrintf("[nodeStatePutFunction] Will save planet to file: %s\n", p);
             }
             else {
+                sceClibPrintf("[nodeStatePutFunction] Skipping planet file save (homePath empty or caching disabled)\n");
                 return;
             }
             break;
@@ -1613,7 +1723,7 @@ void NodeService::nodeStatePutFunction(
             return;
     }
 
-    if (len >= 0) {
+    if (len > 0) {
         // Check to see if we've already written this first. This reduces
         // redundant writes and I/O overhead on most platforms and has
         // little effect on others.
@@ -1633,18 +1743,24 @@ void NodeService::nodeStatePutFunction(
             f = fopen(p, "wb");
         }
         if (f) {
-            if (fwrite(data, len, 1, f) != 1)
+            int written = fwrite(data, 1, len, f);
+            if (written != (int)len) {
+                sceClibPrintf("[nodeStatePutFunction] ERROR: fwrite failed. Expected %u bytes, wrote %d bytes to %s\n", len, written, p);
                 fprintf(
                     stderr,
                     "WARNING: unable to write to file: %s (I/O "
-                    "error)" ZT_EOL_S,
-                    p);
+                    "error, wrote %d/%u bytes)" ZT_EOL_S,
+                    p, written, len);
+            } else {
+                sceClibPrintf("[nodeStatePutFunction] Successfully wrote %u bytes to %s\n", len, p);
+            }
             fclose(f);
             if (secure) {
                 OSUtils::lockDownFile(p, false);
             }
         }
         else {
+            sceClibPrintf("[nodeStatePutFunction] ERROR: Failed to open file: %s\n", p);
             fprintf(
                 stderr,
                 "WARNING: unable to write to file: %s (unable to "
@@ -1688,10 +1804,12 @@ int NodeService::nodeStateGetFunction(
             break;
         case ZT_STATE_OBJECT_PLANET:
             if (_userDefinedWorld) {
+                sceClibPrintf("[nodeStateGetFunction] PLANET GET - returning from cache: %u bytes\n", _rootsDataLen);
                 memcpy(data, _rootsData, _rootsDataLen);
                 return _rootsDataLen;
             }
             OSUtils::ztsnprintf(p, sizeof(p), "%s" ZT_PATH_SEPARATOR_S "roots", _homePath.c_str());
+            sceClibPrintf("[nodeStateGetFunction] PLANET GET - attempting to read from file: %s\n", p);
             break;
         case ZT_STATE_OBJECT_NETWORK_CONFIG:
             OSUtils::ztsnprintf(
@@ -1717,8 +1835,19 @@ int NodeService::nodeStateGetFunction(
         int n = (int)fread(data, 1, maxlen, f);
         fclose(f);
         if (n >= 0) {
+            if (type == ZT_STATE_OBJECT_PLANET) {
+                sceClibPrintf("[nodeStateGetFunction] PLANET READ SUCCESS - loaded %u bytes from %s\n", n, p);
+                sceClibPrintf("[nodeStateGetFunction] First 32 bytes: ");
+                for (int i = 0; i < (n > 32 ? 32 : n); ++i) {
+                    sceClibPrintf("%02x ", ((unsigned char*)data)[i]);
+                }
+                sceClibPrintf("\n");
+            }
             return n;
         }
+    }
+    if (type == ZT_STATE_OBJECT_PLANET) {
+        sceClibPrintf("[nodeStateGetFunction] PLANET READ FAILED - file not found: %s\n", p);
     }
     return -1;
 }

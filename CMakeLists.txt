@@ -87,12 +87,13 @@ endif()
 if(BUILD_PSVITA)
     set(LWIP_PORT_DIR ${PROJ_DIR}/ext/lwip-contrib/ports/vita/port)
     set(ZT_FLAGS "${ZT_FLAGS} -D__PSVITA__=1")
-    set(ZT_FLAGS "${ZT_FLAGS} -DZT_USE_MINIUPNPC=1")
     set(ZT_FLAGS "${ZT_FLAGS} -DFD_SETSIZE=1024")
     set(ZT_FLAGS "${ZT_FLAGS} -DLWIP_IPV6=0")
+    set(ZT_FLAGS "${ZT_FLAGS} -DZT_VAULT_SUPPORT=1")  # PSVita has curl available
     set(BUILD_HOST_SELFTEST FALSE)
     set(BUILD_HOST_EXAMPLES FALSE)
-    include_directories(${LWIP_PORT_DIR}/include)
+    # PSVita does not use lwIP includes - uses socket_psvita instead
+    # PSVita does not use miniupnpc
 endif()
 
 # ------------------------------------------------------------------------------
@@ -113,8 +114,19 @@ include_directories(${PROJ_DIR}/src)
 include_directories(${PROJ_DIR}/include)
 # libzt (ext)
 include_directories(${PROJ_DIR}/ext/concurrentqueue)
-include_directories(${LWIP_SRC_DIR}/include)
-include_directories(${LWIP_PORT_DIR}/include)
+
+# lwIP includes (disabled for PSVita - uses socket_psvita instead)
+if(NOT BUILD_PSVITA)
+    include_directories(${LWIP_SRC_DIR}/include)
+    include_directories(${LWIP_PORT_DIR}/include)
+endif()
+
+# socket_psvita (PSVita support - replaces lwIP)
+if(BUILD_PSVITA)
+    include_directories(${PROJ_DIR}/ext/socket-psvita/include)
+    # Add socket-psvita as subdirectory to compile its object library
+    add_subdirectory(ext/socket-psvita)
+endif()
 
 # ------------------------------------------------------------------------------
 # |                        TARGET AND VARIANT SELECTION                        |
@@ -134,6 +146,7 @@ if(BUILD_PSVITA)
     set(BUILD_SHARED_LIB FALSE)
     set(BUILD_HOST_EXAMPLES FALSE)
     set(BUILD_PSVITA_PIC_CODE OFF)  # Deshabilitar PIC para PSVita (vita-elf-create no soporta R_ARM_BASE_PREL)
+    set(ZTS_DISABLE_CENTRAL_API FALSE)  # Habilitar Central API para PSVita
 else()
     set(BUILD_PSVITA_PIC_CODE ON)
 endif()
@@ -549,6 +562,8 @@ if(NOT BUILD_WIN)
 list(REMOVE_ITEM libnatpmpSrcGlob ${ZTO_SRC_DIR}/ext/libnatpmp/wingettimeofday.c)
 endif()
 
+# miniupnpc not needed for PSVita
+if(NOT BUILD_PSVITA)
 file(
     GLOB
     libminiupnpcSrcGlob
@@ -565,6 +580,9 @@ file(
     ${ZTO_SRC_DIR}/ext/miniupnpc/upnpdev.c
     ${ZTO_SRC_DIR}/ext/miniupnpc/upnperrors.c
     ${ZTO_SRC_DIR}/ext/miniupnpc/upnpreplyparse.c)
+else()
+set(libminiupnpcSrcGlob "")
+endif()
 
 file(GLOB libztSrcGlob ${LIBZT_SRC_DIR}/*.cpp ${LANG_WRAPPER_FILE})
 
@@ -577,11 +595,8 @@ file(
     ${LWIP_SRC_DIR}/core/*.c
     ${LWIP_SRC_DIR}/core/ipv4/*.c)
 
-# For PSVita, use C++ wrapper for stubs instead of separate .c files
-if(BUILD_PSVITA)
-    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/vita_stubs.cpp)
-    list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/psvita_stubs.c)
-else()
+# For PSVita, skip all lwIP-contrib files (uses socket_psvita instead)
+if(NOT BUILD_PSVITA)
     list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/strings.c)
     list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/unistd.c)
     list(APPEND lwipSrcGlob ${LWIP_PORT_DIR}/pthread.c)
@@ -635,9 +650,11 @@ if(BUILD_STATIC_LIB)
     endif()
     endif()
 
-    # lwip_obj
-    add_library(lwip_obj OBJECT ${lwipSrcGlob})
-    set_target_properties(lwip_obj PROPERTIES COMPILE_FLAGS "${LWIP_FLAGS}")
+    # lwip_obj (disabled for PSVita - uses socket_psvita instead)
+    if(NOT BUILD_PSVITA)
+        add_library(lwip_obj OBJECT ${lwipSrcGlob})
+        set_target_properties(lwip_obj PROPERTIES COMPILE_FLAGS "${LWIP_FLAGS}")
+    endif()
 
     # libzt_obj
     add_library(libzt_obj OBJECT ${libztSrcGlob})
@@ -656,20 +673,9 @@ set_target_properties(natpmp_pic PROPERTIES COMPILE_FLAGS "-DNATPMP_EXPORTS")
 
 # miniupnpc_pic - OBJECT library
 if(BUILD_PSVITA)
-    # PSVita needs special configuration for miniupnpc
-    add_library(miniupnpc_pic OBJECT ${libminiupnpcSrcGlob})
-    target_compile_definitions(
-        miniupnpc_pic
-        PRIVATE 
-            ZT_USE_MINIUPNPC
-            MINIUPNP_STATICLIB
-            _BSD_SOURCE
-            _DEFAULT_SOURCE
-            MINIUPNPC_VERSION_STRING=2.0
-            UPNP_VERSION_STRING=UPnP/1.1
-            ENABLE_STRNATPMPERR)
-    # Include PSVita-specific header for socket constants
-    target_include_directories(miniupnpc_pic PRIVATE ${LWIP_PORT_DIR}/include)
+    # PSVita: miniupnpc not needed, network is managed by VitaSDK
+    # Create empty stub to avoid CMake errors
+    message(STATUS "miniupnpc disabled for PSVita")
 else()
     add_library(miniupnpc_pic OBJECT ${libminiupnpcSrcGlob})
     target_compile_definitions(
@@ -689,9 +695,11 @@ else()
             OS_STRING=Darwin/15.0.0)
 endif()
 
-# lwip_pic - OBJECT library
-add_library(lwip_pic OBJECT ${lwipSrcGlob})
-set_target_properties(lwip_pic PROPERTIES COMPILE_FLAGS "${LWIP_FLAGS}")
+# lwip_pic - OBJECT library (disabled for PSVita - uses socket_psvita instead)
+if(NOT BUILD_PSVITA)
+    add_library(lwip_pic OBJECT ${lwipSrcGlob})
+    set_target_properties(lwip_pic PROPERTIES COMPILE_FLAGS "${LWIP_FLAGS}")
+endif()
 
 # libzt_pic - OBJECT library
 add_library(zt_pic OBJECT ${libztSrcGlob})
@@ -708,12 +716,19 @@ if(BUILD_STATIC_LIB)
         ztcore PROPERTIES OUTPUT_NAME ztcore LIBRARY_OUTPUT_DIRECTORY
         ${INTERMEDIATE_LIBRARY_OUTPUT_PATH})
     # libzt.a
-    add_library(
-        ${STATIC_LIB_NAME} STATIC
-        $<TARGET_OBJECTS:zt_pic> $<TARGET_OBJECTS:zto_pic>
-        $<TARGET_OBJECTS:natpmp_pic> $<TARGET_OBJECTS:miniupnpc_pic>
-        $<TARGET_OBJECTS:lwip_pic>
-        ${libztSrcGlob})
+    if(BUILD_PSVITA)
+        add_library(
+            ${STATIC_LIB_NAME} STATIC
+            $<TARGET_OBJECTS:zt_pic> $<TARGET_OBJECTS:zto_pic>
+            $<TARGET_OBJECTS:natpmp_pic>
+            $<TARGET_OBJECTS:socket_psvita_obj>)
+    else()
+        add_library(
+            ${STATIC_LIB_NAME} STATIC
+            $<TARGET_OBJECTS:zt_pic> $<TARGET_OBJECTS:zto_pic>
+            $<TARGET_OBJECTS:natpmp_pic> $<TARGET_OBJECTS:miniupnpc_pic>
+            $<TARGET_OBJECTS:lwip_pic>)
+    endif()
     set_target_properties(
         ${STATIC_LIB_NAME}
         PROPERTIES LINKER_LANGUAGE CXX
@@ -723,10 +738,17 @@ if(BUILD_STATIC_LIB)
     set_target_properties(${STATIC_LIB_NAME} PROPERTIES COMPILE_FLAGS "${ZT_FLAGS}")
     
     # Ensure OBJECT libraries are linked as dependencies (for proper object resolution)
-    target_link_libraries(${STATIC_LIB_NAME} 
-        PRIVATE
-            zt_pic zto_pic natpmp_pic miniupnpc_pic lwip_pic
-            ${CMAKE_THREAD_LIBS_INIT})
+    if(BUILD_PSVITA)
+        target_link_libraries(${STATIC_LIB_NAME} 
+            PRIVATE
+                zt_pic zto_pic natpmp_pic socket_psvita_obj
+                ${CMAKE_THREAD_LIBS_INIT})
+    else()
+        target_link_libraries(${STATIC_LIB_NAME} 
+            PRIVATE
+                zt_pic zto_pic natpmp_pic miniupnpc_pic lwip_pic
+                ${CMAKE_THREAD_LIBS_INIT})
+    endif()
 
     if(BUILD_WIN)
         target_link_libraries(${STATIC_LIB_NAME} 
@@ -751,7 +773,7 @@ if(BUILD_SHARED_LIB)
     add_library(${DYNAMIC_LIB_NAME} SHARED ${libztSrcGlob})
     target_link_libraries(${DYNAMIC_LIB_NAME} ${PYTHON_LIBRARIES})
     if(BUILD_PSVITA)
-        target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic lwip_pic zto_pic natpmp_pic)
+        target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic socket_psvita_obj zto_pic natpmp_pic)
     else()
         target_link_libraries(${DYNAMIC_LIB_NAME} zt_pic lwip_pic zto_pic natpmp_pic
                                                     miniupnpc_pic)
@@ -762,18 +784,28 @@ if(BUILD_SHARED_LIB)
     set_target_properties(
         ${DYNAMIC_LIB_NAME} PROPERTIES OUTPUT_NAME ${DYNAMIC_LIB_OUTPUT_NAME}
         WINDOWS_EXPORT_ALL_SYMBOLS true)
-    target_link_libraries(
-        ${DYNAMIC_LIB_NAME}
-        ${CMAKE_THREAD_LIBS_INIT}
-        ${ws2_32_LIBRARY_PATH}
-        ${shlwapi_LIBRARY_PATH}
-        ${iphlpapi_LIBRARY_PATH}
-        zt_pic
-        lwip_pic
-        zto_pic
-        natpmp_pic)
-    if(NOT BUILD_PSVITA)
-        target_link_libraries(${DYNAMIC_LIB_NAME} miniupnpc_pic)
+    
+    # Link object libraries based on platform
+    if(BUILD_PSVITA)
+        target_link_libraries(
+            ${DYNAMIC_LIB_NAME}
+            ${CMAKE_THREAD_LIBS_INIT}
+            zt_pic
+            socket_psvita_obj
+            zto_pic
+            natpmp_pic)
+    else()
+        target_link_libraries(
+            ${DYNAMIC_LIB_NAME}
+            ${CMAKE_THREAD_LIBS_INIT}
+            ${ws2_32_LIBRARY_PATH}
+            ${shlwapi_LIBRARY_PATH}
+            ${iphlpapi_LIBRARY_PATH}
+            zt_pic
+            lwip_pic
+            zto_pic
+            natpmp_pic
+            miniupnpc_pic)
     endif()
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 

@@ -699,9 +699,10 @@ int zts_node_start()
     
     // Start TCP/IP stack
 #ifdef __PSVITA__
-    sceClibPrintf("[ZTS_NODE_START] Inicializando lwIP driver\n");
-#endif
+    sceClibPrintf("[ZTS_NODE_START] Inicializando lwIP driver (deshabilitado para PSVita)\n");
+#else
     zts_lwip_driver_init();
+#endif
 #ifdef __PSVITA__
     sceClibPrintf("[ZTS_NODE_START] lwIP driver inicializado\n");
 #endif
@@ -805,7 +806,9 @@ int zts_node_free()
 #if defined(__WINDOWS__)
     WSACleanup();
 #endif
+#if !defined(__PSVITA__)
     zts_lwip_driver_shutdown();
+#endif
     delete zts_events;
     zts_events = (Events*)0;
     return ZTS_ERR_OK;

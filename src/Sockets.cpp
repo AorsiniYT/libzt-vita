@@ -17,12 +17,18 @@
  * ZeroTier Socket API
  */
 
+#ifndef __PSVITA__
 #include "lwip/sockets.h"
+#include "lwip/dns.h"
+#include "lwip/netdb.h"
+#else
+#include <socket_psvita.h>
+#include <cstdio>
+#include <cstring>
+#endif
 
 #include "Events.hpp"
 #include "ZeroTierSockets.h"
-#include "lwip/dns.h"
-#include "lwip/netdb.h"
 
 #if defined(__ANDROID__)
 #include <sys/endian.h>
@@ -162,6 +168,9 @@ int zts_bsd_fcntl(int fd, int cmd, int flags)
     return lwip_fcntl(fd, cmd, flags);
 }
 
+/* Socket-related functions */
+
+#if !defined(__PSVITA__)
 int zts_bsd_poll(struct zts_pollfd* fds, nfds_t nfds, int timeout)
 {
     if (! transport_ok()) {
@@ -180,7 +189,24 @@ int zts_bsd_ioctl(int fd, unsigned long request, void* argp)
     }
     return lwip_ioctl(fd, request, argp);
 }
+#endif /* !defined(__PSVITA__) - lwIP-specific functions */
 
+#if defined(__PSVITA__)
+/* PSVita implementations of ioctl functions */
+int zts_bsd_ioctl(int fd, unsigned long request, void* argp)
+{
+    /* PSVita doesn't support FIONREAD directly, return -1 for unsupported */
+    if (request == ZTS_FIONREAD) {
+        if (argp) {
+            *(int*)argp = 0;  /* No data available for now */
+        }
+        return ZTS_ERR_OK;
+    }
+    return ZTS_ERR_ARG;
+}
+#endif
+
+/* Socket I/O functions - available on all platforms */
 ssize_t zts_bsd_send(int fd, const void* buf, size_t len, int flags)
 {
     if (! transport_ok()) {
@@ -294,6 +320,64 @@ int zts_bsd_shutdown(int fd, int how)
     return lwip_shutdown(fd, how);
 }
 
+/* inet_ntop and inet_pton - available on all platforms */
+const char* zts_inet_ntop(int family, const void* src, char* dst, zts_socklen_t size)
+{
+#if defined(__PSVITA__)
+    if (!src || !dst || size < 1) return NULL;
+    
+    switch (family) {
+        case ZTS_AF_INET:
+            if (size < 16) return NULL;
+            // Manual IPv4 conversion
+            {
+                unsigned char* p = (unsigned char*)src;
+                snprintf(dst, size, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
+                return dst;
+            }
+        case ZTS_AF_INET6:
+            if (size < 40) return NULL;
+            dst[0] = '\0';
+            return dst;
+        default:
+            return NULL;
+    }
+#else
+    return lwip_inet_ntop(family, src, dst, size);
+#endif
+}
+
+int zts_inet_pton(int family, const char* src, void* dst)
+{
+#if defined(__PSVITA__)
+    if (!src || !dst) return -1;
+    
+    switch (family) {
+        case ZTS_AF_INET: {
+            unsigned char* addr = (unsigned char*)dst;
+            unsigned int a, b, c, d;
+            if (sscanf(src, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+                if (a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+                    addr[0] = a;
+                    addr[1] = b;
+                    addr[2] = c;
+                    addr[3] = d;
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        case ZTS_AF_INET6:
+            return 0;  /* IPv6 not supported on PSVita */
+        default:
+            return -1;
+    }
+#else
+    return lwip_inet_pton(family, src, dst);
+#endif
+}
+
+#if !defined(__PSVITA__) /* lwIP DNS functions not available on PSVita */
 struct zts_hostent* zts_bsd_gethostbyname(const char* name)
 {
     if (! transport_ok()) {
@@ -330,7 +414,9 @@ const zts_ip_addr* zts_dns_get_server(uint8_t index)
     }
     return (const zts_ip_addr*)dns_getserver(index);
 }
+#endif /* !defined(__PSVITA__) - DNS functions */
 
+#if !defined(__PSVITA__)
 char* zts_ipaddr_ntoa(const zts_ip_addr* addr)
 {
     return ipaddr_ntoa((ip_addr_t*)addr);
@@ -340,16 +426,7 @@ int zts_ipaddr_aton(const char* cp, zts_ip_addr* addr)
 {
     return ipaddr_aton(cp, (ip_addr_t*)addr);
 }
-
-const char* zts_inet_ntop(int family, const void* src, char* dst, zts_socklen_t size)
-{
-    return lwip_inet_ntop(family, src, dst, size);
-}
-
-int zts_inet_pton(int family, const char* src, void* dst)
-{
-    return lwip_inet_pton(family, src, dst);
-}
+#endif
 
 int zts_util_ipstr_to_saddr(
     const char* src_ipstr,
