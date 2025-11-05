@@ -618,6 +618,10 @@ void* _runNodeService(void* arg)
     service_m.lock();
     zts_events->clrState(ZTS_STATE_NODE_RUNNING);
     if (zts_service) {
+        // Print termination reason/fatal message for diagnostics before object is destroyed
+        NodeService::ReasonForTermination r = zts_service->reasonForTermination();
+        std::string fm = zts_service->fatalErrorMessage();
+        sceClibPrintf("[_RUNNODESERVICE] reason=%d, fatal='%s'\n", (int)r, fm.c_str());
         delete zts_service;
         zts_service = (NodeService*)0;
     }
@@ -636,8 +640,13 @@ void* _runNodeService(void* arg)
         // Begin shutdown
         service_m.lock();
         zts_events->clrState(ZTS_STATE_NODE_RUNNING);
-        delete zts_service;
-        zts_service = (NodeService*)0;
+        if (zts_service) {
+            NodeService::ReasonForTermination r = zts_service->reasonForTermination();
+            std::string fm = zts_service->fatalErrorMessage();
+            sceClibPrintf("[_RUNNODESERVICE] reason=%d, fatal='%s'\n", (int)r, fm.c_str());
+            delete zts_service;
+            zts_service = (NodeService*)0;
+        }
         service_m.unlock();
         events_m.lock();
         zts_util_delay(ZTS_CALLBACK_PROCESSING_INTERVAL * 2);
@@ -765,6 +774,24 @@ int zts_node_start()
     sceClibPrintf("[ZTS_NODE_START] _node_service_ready = 1\n");
 #endif
     
+    /* Wait briefly to ensure the service thread actually started and didn't
+     * immediately terminate. On PSVita we've seen the service object get
+     * deleted quickly due to bind errors or other fatal conditions; returning
+     * ZTS_ERR_OK in that case is misleading to callers. Wait up to 500ms and
+     * verify the service is still present and running. */
+    for (int i = 0; i < 50; ++i) {
+        zts_util_delay(10);
+        if (zts_service) {
+            if (zts_service->isRunning()) {
+                break; // service up
+            }
+        }
+        if (i == 49) {
+            sceClibPrintf("[ZTS_NODE_START] ERROR: service thread failed to stay up\n");
+            return ZTS_ERR_SERVICE;
+        }
+    }
+
     return ZTS_ERR_OK;
 }
 

@@ -5,6 +5,7 @@ project(socket_psvita)
 # Source files
 set(socket_psvita_sources
     src/socket_psvita.c
+    src/socket_psvita_vtap.c
 )
 
 # Include directories

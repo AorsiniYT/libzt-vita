@@ -31,6 +31,7 @@
 #ifdef __PSVITA__
 #include <socket_psvita.h>
 #include <psp2/kernel/clib.h>
+#include "../../../src/debug.h"
 #endif
 
 #if defined(__WINDOWS__)
@@ -679,6 +680,14 @@ void NodeService::phyOnDatagram(
     }
     ZTS_UNUSED_ARG(uptr);
     ZTS_UNUSED_ARG(localAddr);
+
+#ifdef __PSVITA__
+    char from_buf[64];
+    vita_debug_log("[NodeService::phyOnDatagram] PAQUETE RECIBIDO: %lu bytes desde %s", len, 
+        reinterpret_cast<const InetAddress*>(from)->toString(from_buf));
+    vita_log_connectivity("PACKET_RECEIVED", "datagram recibido");
+#endif
+
     if ((len >= 16) && (reinterpret_cast<const InetAddress*>(from)->ipScope() == InetAddress::IP_SCOPE_GLOBAL))
         _lastDirectReceiveFromGlobal = OSUtils::now();
     const ZT_ResultCode rc = _node->processWirePacket(
@@ -891,28 +900,62 @@ int NodeService::nodeVirtualNetworkConfigFunction(
 {
 #ifdef __PSVITA__
     // PSVita: Use custom socket proxy library instead of VirtualTap
+    vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] INICIO - net_id=%016llx, op=%d", net_id, op);
+    vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] nwc=%p, mtu=%d", nwc, nwc ? nwc->mtu : -1);
+    
     Mutex::Lock _l(_nets_m);
     NetworkState& n = _nets[net_id];
     
     switch (op) {
         case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_UP:
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] OPERATION_UP - Inicializando interfaz virtual");
             // Initialize virtual network interface
-            socket_psvita_netif_init(net_id, (const uint8_t*)nwc->mac, nwc->mtu);
+            // NOTA: nwc->mac es uint64_t, NO un puntero. Debe pasarse la DIRECCIÓN de nwc->mac
+            socket_psvita_netif_init(net_id, (const uint8_t*)&nwc->mac, nwc->mtu);
+            
+            // PSVita: Agregar todas las direcciones IP asignadas a socket_psvita
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] Procesando %d direcciones IP asignadas", nwc->assignedAddressCount);
+            for (unsigned int i = 0; i < nwc->assignedAddressCount; i++) {
+                const struct sockaddr_storage* addr = &nwc->assignedAddresses[i];
+                if (addr->ss_family == AF_INET) {
+                    struct sockaddr_in* addr_in = (struct sockaddr_in*)addr;
+                    socket_psvita_netif_add_ip(net_id, (const uint8_t*)&addr_in->sin_addr, NULL, 0);
+                    vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] IPv4 agregada");
+                } else if (addr->ss_family == AF_INET6) {
+                    vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] IPv6 (parcialmente soportado en PSVita)");
+                }
+            }
+            
             memcpy(&(n.config), nwc, sizeof(ZT_VirtualNetworkConfig));
             *nuptr = (void*)&n;
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] Enviando evento NETWORK_READY_IP4");
             sendEventToUser(ZTS_EVENT_NETWORK_READY_IP4, (void*)&n);
             break;
         case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_CONFIG_UPDATE:
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] OPERATION_CONFIG_UPDATE");
+            
+            // PSVita: Procesar actualizaciones de IPs también
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] Procesando %d direcciones IP en UPDATE", nwc->assignedAddressCount);
+            for (unsigned int i = 0; i < nwc->assignedAddressCount; i++) {
+                const struct sockaddr_storage* addr = &nwc->assignedAddresses[i];
+                if (addr->ss_family == AF_INET) {
+                    struct sockaddr_in* addr_in = (struct sockaddr_in*)addr;
+                    socket_psvita_netif_add_ip(net_id, (const uint8_t*)&addr_in->sin_addr, NULL, 0);
+                }
+            }
+            
             memcpy(&(n.config), nwc, sizeof(ZT_VirtualNetworkConfig));
             sendEventToUser(ZTS_EVENT_NETWORK_UPDATE, (void*)&n);
             break;
         case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DOWN:
         case ZT_VIRTUAL_NETWORK_CONFIG_OPERATION_DESTROY:
+            vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] OPERATION_DOWN/DESTROY");
             socket_psvita_netif_destroy(net_id);
             sendEventToUser(ZTS_EVENT_NETWORK_DOWN, (void*)&n);
             _nets.erase(net_id);
             break;
     }
+    vita_debug_log("[NodeService::nodeVirtualNetworkConfigFunction] FIN - retornando 0");
     return 0;
 #else
     // Desktop/other platforms: Normal TAP/TUN operation

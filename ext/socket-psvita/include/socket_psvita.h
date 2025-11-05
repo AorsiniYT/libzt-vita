@@ -33,21 +33,21 @@
  * =============================================== */
 
 /* Basic socket operations */
-#define lwip_socket(domain, type, proto)           sceNetSocket(NULL, domain, type, proto)
-#define lwip_bind(fd, addr, len)                   sceNetBind(fd, (const SceNetSockaddr*)(addr), len)
+#define lwip_socket(domain, type, proto)           psvita_socket(domain, type, proto)
+#define lwip_bind(fd, addr, len)                   psvita_bind(fd, (const struct sockaddr*)(addr), len)
 #define lwip_listen(fd, backlog)                   sceNetListen(fd, backlog)
 #define lwip_accept(fd, addr, len)                 sceNetAccept(fd, (SceNetSockaddr*)(addr), (unsigned int*)(len))
 #define lwip_connect(fd, addr, len)                sceNetConnect(fd, (const SceNetSockaddr*)(addr), len)
 #define lwip_send(fd, buf, len, flags)             sceNetSend(fd, (void*)(buf), len, flags)
-#define lwip_recv(fd, buf, len, flags)             sceNetRecv(fd, (void*)(buf), len, flags)
-#define lwip_sendto(fd, buf, len, flags, addr, addrlen) sceNetSendto(fd, (void*)(buf), len, flags, (const SceNetSockaddr*)(addr), addrlen)
-#define lwip_recvfrom(fd, buf, len, flags, addr, addrlen) sceNetRecvfrom(fd, (void*)(buf), len, flags, (SceNetSockaddr*)(addr), (unsigned int*)(addrlen))
-#define lwip_close(fd)                             sceNetSocketClose(fd)
-#define lwip_setsockopt(fd, level, optname, optval, optlen) sceNetSetsockopt(fd, level, optname, (void*)(optval), optlen)
-#define lwip_getsockopt(fd, level, optname, optval, optlen) sceNetGetsockopt(fd, level, optname, (void*)(optval), (unsigned int*)(optlen))
-#define lwip_getsockname(fd, addr, len)            sceNetGetsockname(fd, (SceNetSockaddr*)(addr), (unsigned int*)(len))
+#define lwip_recv(fd, buf, len, flags)             recv(fd, (void*)(buf), len, flags)
+#define lwip_sendto(fd, buf, len, flags, addr, addrlen) psvita_sendto(fd, (void*)(buf), len, flags, (const struct sockaddr*)(addr), addrlen)
+#define lwip_recvfrom(fd, buf, len, flags, addr, addrlen) psvita_recvfrom(fd, (void*)(buf), len, flags, (struct sockaddr*)(addr), (socklen_t*)(addrlen))
+#define lwip_close(fd)                             psvita_close(fd)
+#define lwip_setsockopt(fd, level, optname, optval, optlen) psvita_setsockopt(fd, level, optname, (void*)(optval), optlen)
+#define lwip_getsockopt(fd, level, optname, optval, optlen) psvita_getsockopt(fd, level, optname, (void*)(optval), (socklen_t*)(optlen))
+#define lwip_getsockname(fd, addr, len)            psvita_getsockname(fd, (struct sockaddr*)(addr), (socklen_t*)(len))
 #define lwip_getpeername(fd, addr, len)            sceNetGetpeername(fd, (SceNetSockaddr*)(addr), (unsigned int*)(len))
-#define lwip_read(fd, buf, len)                    sceNetRecv(fd, (void*)(buf), len, 0)
+#define lwip_read(fd, buf, len)                    recv(fd, (void*)(buf), len, 0)
 #define lwip_write(fd, buf, len)                   sceNetSend(fd, (void*)(buf), len, 0)
 
 /* readv/writev not supported on VitaSDK - return -1 */
@@ -55,7 +55,7 @@
 #define lwip_writev(fd, iov, iovcnt)               (-1)
 
 /* Select, poll, fcntl, ioctl - simple NO-OP for now */
-#define lwip_select(nfds, readfds, writefds, exceptfds, timeout) (-1)
+#define lwip_select(nfds, readfds, writefds, exceptfds, timeout) select(nfds, readfds, writefds, exceptfds, timeout)
 #define lwip_poll(fds, nfds, timeout)              (-1)
 #define lwip_fcntl(fd, cmd, flags)                 (-1)
 #define lwip_ioctl(fd, request, argp)              (-1)
@@ -94,6 +94,9 @@ int socket_psvita_netif_destroy(uint64_t net_id);
 int socket_psvita_netif_add_ip(uint64_t net_id, const uint8_t* ip_addr, const uint8_t* netmask, int is_ipv6);
 int socket_psvita_netif_remove_ip(uint64_t net_id, const uint8_t* ip_addr, int is_ipv6);
 
+/* Query network state - used by Controls.cpp to get assigned IPs */
+int socket_psvita_netif_get_ipv4(uint64_t net_id, uint32_t* ip_addr, uint32_t* netmask);
+
 /* Library initialization */
 int socket_psvita_lib_init(void);
 int socket_psvita_lib_cleanup(void);
@@ -131,6 +134,85 @@ struct ifaddrs {
 
 int getifaddrs(struct ifaddrs **ifap);
 void freeifaddrs(struct ifaddrs *ifa);
+
+/* ===============================================
+ * Socket Receive Functions (Critical for UDP)
+ * These wrappers bridge BSD socket API with VitaSDK
+ * =============================================== */
+
+/**
+ * Receive UDP datagram from socket
+ * Wrapper around sceNetRecvfrom() for BSD compatibility
+ * CRITICAL: Called by Phy<>::poll() when receiving UDP packets
+ */
+ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
+                 struct sockaddr *src_addr, socklen_t *addrlen);
+
+/**
+ * Simple recv wrapper for TCP or unconnected UDP
+ */
+ssize_t recv(int sockfd, void *buf, size_t len, int flags);
+
+/* ===============================================
+ * PSVita-Specific Function Wrappers (for Phy.hpp)
+ * These call the actual implementations with logging
+ * =============================================== */
+
+/**
+ * Create a socket with logging and error handling
+ * PSVita version: Calls socket_psvita::socket() wrapper
+ */
+int psvita_socket(int domain, int type, int protocol);
+
+/**
+ * Bind a socket with logging
+ * PSVita version: Calls socket_psvita::bind() wrapper
+ */
+int psvita_bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen);
+
+/**
+ * Close a socket with logging
+ * PSVita version: Calls socket_psvita::close() wrapper
+ */
+int psvita_close(int sockfd);
+
+/**
+ * Set socket options with logging
+ * PSVita version: Calls socket_psvita::setsockopt() wrapper
+ */
+int psvita_setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen);
+
+/**
+ * Get socket options
+ * PSVita version: Calls socket_psvita::getsockopt() wrapper
+ */
+int psvita_getsockopt(int sockfd, int level, int optname, void *optval, socklen_t *optlen);
+
+/**
+ * Get socket name
+ * PSVita version: Calls socket_psvita::getsockname() wrapper
+ */
+int psvita_getsockname(int sockfd, struct sockaddr *addr, socklen_t *addrlen);
+
+/**
+ * Send to a socket
+ * PSVita version: Calls socket_psvita::sendto() wrapper
+ */
+ssize_t psvita_sendto(int sockfd, const void *buf, size_t len, int flags,
+                      const struct sockaddr *dest_addr, socklen_t addrlen);
+
+/**
+ * Receive from a socket
+ * PSVita version: Calls socket_psvita::recvfrom() wrapper
+ */
+ssize_t psvita_recvfrom(int sockfd, void *buf, size_t len, int flags,
+                        struct sockaddr *src_addr, socklen_t *addrlen);
+
+/**
+ * Wait for sockets to be ready
+ * PSVita version: Calls socket_psvita::select() wrapper with VitaSDK support
+ */
+int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
 
 #ifdef __cplusplus
 }
